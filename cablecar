@@ -9,6 +9,8 @@
   cablecar agent uninstall     remove that background job
 """
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import plistlib
@@ -25,6 +27,7 @@ CACHE = Path.home() / "Library/Caches/cablecar"
 LABEL = "com.wynyardgrovelabs.cablecar.agent"
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 ACTIVE_SECONDS = 90
+TRANSFER_RATIO = 1.09
 
 
 def die(message):
@@ -45,6 +48,11 @@ def run_child(command, **options):
         raise
 
 
+def stay_awake(pid):
+    """Keep the Mac from idle-sleeping while a long job runs; ends by itself when the job does."""
+    subprocess.Popen(["caffeinate", "-i", "-w", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def on_signal(number, frame):
     raise KeyboardInterrupt
 
@@ -61,7 +69,24 @@ def devices():
     return parse_devices(raw)
 
 
-def parse_devices(raw):
+def usb_speeds():
+    """Negotiated USB speed in bits per second, by serial number. This depends on the cable."""
+    result = subprocess.run(["ioreg", "-a", "-r", "-d", "1", "-c", "IOUSBHostDevice"], capture_output=True)
+    try:
+        found = plistlib.loads(result.stdout) if result.stdout else []
+    except plistlib.InvalidFileException:
+        return {}
+    return {d["USB Serial Number"]: d["UsbLinkSpeed"] for d in found
+            if d.get("USB Serial Number") and d.get("UsbLinkSpeed")}
+
+
+def has_usb3(marketing_name):
+    """Devices known to have a USB 3 port. Others get no cable advice."""
+    phone = re.match(r"iPhone (\d+) Pro", marketing_name or "")
+    return bool(phone and int(phone.group(1)) >= 15) or bool(re.match(r"iPad (Pro|Air).*\(M\d", marketing_name or ""))
+
+
+def parse_devices(raw, speeds=None):
     found = []
     for item in raw:
         # "properties" is the current schema; the other keys are deprecated fallbacks.
@@ -83,6 +108,10 @@ def parse_devices(raw):
         # The deprecated values are plain strings, so prefer them if the new shape is unfamiliar.
         build = old.get("osBuildUpdate") or build
         version = old.get("osVersionNumber") or version
+        wired = conn.get("transportType") == "wired"
+        if wired and speeds is None:
+            speeds = usb_speeds()
+        speed = speeds.get(hw["udid"].replace("-", "")) if wired else None
         found.append({
             "name": old.get("name") or props.get("name") or hw.get("marketingName", "device"),
             "udid": hw["udid"],
@@ -90,6 +119,8 @@ def parse_devices(raw):
             "version": version,
             "build": build,
             "transport": conn.get("transportType"),
+            "usb_speed": speed,
+            "slow_cable": bool(speed and speed <= 480_000_000 and has_usb3(hw.get("marketingName"))),
             "connected": (conn.get("state") or conn.get("tunnelState")) == "connected",
         })
     return found
@@ -132,14 +163,22 @@ def is_ready(path):
     return (path / "Symbols").is_dir() or any(path.glob("*/Symbols"))
 
 
+def is_unpacking(path):
+    """True once everything has left the phone and the Mac is extracting it."""
+    return (path / ".tmp").exists() and any(p.is_dir() and p.name != ".tmp" for p in path.iterdir())
+
+
 def estimate(path):
-    """Expected final size, taken from the newest finished copy (same model preferred)."""
+    """Expected transfer size, taken from the newest finished copy (same model preferred)."""
     if not SUPPORT.is_dir():
         return None
     done = [p for p in SUPPORT.iterdir() if p != path and is_ready(p)]
     model = path.name.split(" ")[0]
     done = [p for p in done if p.name.split(" ")[0] == model] or done
-    return scan(max(done, key=lambda p: p.stat().st_mtime))[0] if done else None
+    if not done:
+        return None
+    # What travels is about 1.09 times what is left after unpacking.
+    return scan(max(done, key=lambda p: p.stat().st_mtime))[0] * TRANSFER_RATIO
 
 
 def gb(size):
@@ -154,6 +193,8 @@ def amount(size, total):
 
 
 def link(device):
+    if device["slow_cable"]:
+        return "USB 2 cable (a USB 3 cable would be faster)"
     return {"wired": "USB", "localNetwork": "Wi-Fi (slow)"}.get(device["transport"], "not connected")
 
 
@@ -175,6 +216,8 @@ def snapshot(device):
     elif path.is_dir():
         size, newest = scan(path)
         state = "copying" if time.time() - newest < ACTIVE_SECONDS else "stalled"
+        if state == "copying" and is_unpacking(path):
+            state = "unpacking"
         total = estimate(path)
     return {**device, "state": state, "bytes": size, "total": total, "auto_ok": auto_ok(device, state)}
 
@@ -187,24 +230,17 @@ def auto_ok(device, state):
 
 def cmd_schemes(args):
     flag, project = resolve_project(args.project)
-    print(json.dumps({"schemes": list_schemes(flag, project), "default": project.stem}))
+    print(json.dumps({"schemes": list_schemes(flag, project, source_files(project.parent)), "default": project.stem}))
 
 
 def cmd_status(args):
     if args.json:
         print(json.dumps([snapshot(d) for d in devices()]))
         return
-    for device in devices():
-        path = folder(device)
-        if is_ready(path):
-            state = "ready"
-        elif path.is_dir():
-            size, newest = scan(path)
-            verb = "copying" if time.time() - newest < ACTIVE_SECONDS else "unfinished, not moving"
-            total = estimate(path)
-            state = "%s, %s" % (verb, amount(size, total))
-        else:
-            state = "not copied"
+    for device in map(snapshot, devices()):
+        state = {"ready": "ready", "missing": "not copied", "unpacking": "copied, unpacking"}.get(device["state"]) or (
+            "%s, %s" % ("copying" if device["state"] == "copying" else "unfinished, not moving",
+                        amount(device["bytes"], device["total"])))
         print("%s  iOS %s (%s)\n  link:    %s\n  symbols: %s" % (
             device["name"], device["version"], device["build"], link(device), state))
 
@@ -221,7 +257,9 @@ def watch(path, interval=5, process=None):
         span = samples[-1][0] - samples[0][0]
         rate = (size - samples[0][1]) / span if span else 0
         line = "%s  %.1f MB/s" % (amount(size, total), rate / 1e6)
-        if total and rate > 0 and size < total:
+        if path.is_dir() and is_unpacking(path):
+            line = "Copied. Unpacking, about a minute left"
+        elif total and rate > 0 and size < total:
             line += "  ~%d min left" % max(1, round((total - size) / rate / 60))
         print("\r\033[K" + line if sys.stdout.isatty() else line, end="" if sys.stdout.isatty() else "\n", flush=True)
         time.sleep(interval)
@@ -255,6 +293,7 @@ def prepare(device):
         process = subprocess.Popen(
             ["xcodebuild", "-prepareDeviceSupport", "-destination", "id=" + device["udid"]],
             stdout=out, stderr=subprocess.STDOUT)
+        stay_awake(process.pid)
         try:
             watch(path, process=process)
             code = process.wait()
@@ -294,16 +333,119 @@ def resolve_project(text):
     return find_project(target)
 
 
-def list_schemes(flag, project):
+def build_folder(project):
+    # Separate from Xcode's, so this never fights an open Xcode for its build database.
+    path = CACHE / "builds" / re.sub(r"\W+", "-", str(project)).strip("-")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, value):
+    temporary = path.with_name("%s.%d" % (path.name, os.getpid()))
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
+# MARK: Proving that nothing changed
+
+def source_files(root):
+    """{path: (modified, size, inode)} for everything under root, or None if that can't be known cheaply."""
+    found, folders = {}, [str(root)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in (".git", ".build", "DerivedData"):
+                            folders.append(entry.path)
+                        continue
+                    if entry.name == ".DS_Store" or entry.name.endswith(".xcuserstate"):
+                        continue
+                    if entry.is_symlink() and entry.is_dir():
+                        return None
+                    info = entry.stat()
+                    found[entry.path] = (info.st_mtime_ns, info.st_size, info.st_ino)
+        except OSError:
+            return None
+        if len(found) > 50_000:
+            return None
+    return found
+
+
+def digest(value):
+    return hashlib.sha256(repr(value).encode()).hexdigest()
+
+
+def digest_files(files):
+    """None if the files couldn't be read, so check for that before comparing."""
+    return digest(sorted(files.items())) if files else None
+
+
+def xcode():
+    """(developer folder, build number) of the selected Xcode."""
+    folder = os.environ.get("DEVELOPER_DIR") or subprocess.run(
+        ["xcode-select", "-p"], capture_output=True, text=True).stdout.strip()
+    try:
+        with open(Path(folder).parent / "version.plist", "rb") as f:
+            return folder, plistlib.load(f)["ProductBuildVersion"]
+    except (OSError, KeyError, plistlib.InvalidFileException):
+        return folder, None
+
+
+# Anything here can make a build depend on more than the files in the project's folder.
+UNPROVABLE = {
+    ".pbxproj": r"PBXShellScriptBuildPhase|PBXLegacyTarget|PBXBuildRule|plugin:|\.\./|= \"?/|\$[({]HOME",
+    ".xcconfig": r"\.\./|\"/|= */|\$[({]HOME",
+    ".xcworkspacedata": r":\.\./|absolute:",
+    ".xcscheme": r"ExecutionAction|container:\.\./",
+    "Package.swift": r"\"\.\./|\"/|\.plugin\(",
+}
+
+
+def is_provable(root, files, derived, developer):
+    """Whether unchanged files mean an unchanged app. If in doubt, no."""
+    for path in files:
+        pattern = UNPROVABLE.get(os.path.basename(path)) or UNPROVABLE.get(os.path.splitext(path)[1])
+        if pattern:
+            text = Path(path).read_text(errors="replace")
+            # Where an app looks for its frameworks when it runs; not a build input.
+            text = re.sub(r"@(executable|loader)_path[^\s\",;]*", "", text)
+            if re.search(pattern, text):
+                return False
+    # The compiler's own record of every file it read.
+    known = tuple(os.path.realpath(p) + "/" for p in (root, derived, CACHE, Path(developer).parent.parent))
+    outside = set()
+    for record in (derived / "Build/Intermediates.noindex").rglob("*.d"):
+        for path in set(re.findall(r"(?<![^\s])/(?:\\.|\S)+", record.read_text(errors="replace"))):
+            outside.add(path.replace("\\ ", " ").rstrip(":"))
+    return all(os.path.realpath(p).startswith(known) for p in outside)
+
+
+def list_schemes(flag, project, files):
+    names = (".pbxproj", ".xcscheme", ".xcworkspacedata", "Package.swift", "Package.resolved", "xcschememanagement.plist")
+    stamp = files and digest([project, xcode(), sorted(i for i in files.items() if i[0].endswith(names))])
+    saved = build_folder(project) / "schemes.json"
+    known = read_json(saved)
+    if stamp and known.get("stamp") == stamp:
+        return known["schemes"]
     result = subprocess.run(["xcodebuild", "-list", "-json", flag, str(project)], capture_output=True, text=True)
     if result.returncode:
         die("could not list schemes:\n" + result.stderr.strip()[-2000:])
     info = json.loads(result.stdout[result.stdout.index("{"):])
-    return (info.get("project") or info.get("workspace"))["schemes"]
+    schemes = (info.get("project") or info.get("workspace"))["schemes"]
+    write_json(saved, {"stamp": stamp, "schemes": schemes})
+    return schemes
 
 
-def find_scheme(flag, project):
-    schemes = list_schemes(flag, project)
+def find_scheme(flag, project, files):
+    schemes = list_schemes(flag, project, files)
     if project.stem in schemes:
         return project.stem
     if len(schemes) == 1:
@@ -320,46 +462,123 @@ def find_app(products, scheme):
     return apps[0]
 
 
-def cmd_run(args):
-    flag, project = resolve_project(args.project)
-    device = None if args.build_only else pick(devices(), args.device)
-    scheme = args.scheme or find_scheme(flag, project)
+def build(args, flag, project, scheme, derived, files):
+    """Build if anything changed. Returns the app and a stamp that identifies its contents."""
+    developer, version = xcode()
+    log, saved = derived / "build.log", derived / "built.json"
+    slot = scheme + "/" + args.configuration
+    stamp = files and digest([digest_files(files), developer, version, args.allow_provisioning_updates])
+    before = read_json(saved).get(slot, {})
+    if stamp and not args.rebuild and before.get("sources") == stamp:
+        app = Path(before["app"])
+        if digest_files(source_files(app)) == before["contents"]:
+            print("Nothing changed since the last build.", flush=True)
+            return app, before["contents"]
+    if args.background:
+        if not files:
+            die("this project can't be built ahead")
+        if before.get("ahead") == digest_files(files):
+            if not before["ok"]:
+                die("build failed, and nothing changed since")
+            print("Nothing changed since the last build.", flush=True)
+            return None, None
 
-    # Separate build folder, so this never fights an open Xcode for its build database.
-    slug = re.sub(r"\W+", "-", str(project)).strip("-")
-    derived = CACHE / "builds" / slug
-    derived.mkdir(parents=True, exist_ok=True)
-    log = derived / "build.log"
     # A generic destination keeps xcodebuild from waiting for the phone to be prepared.
     command = ["xcodebuild", flag, str(project), "-scheme", scheme, "-configuration", args.configuration,
                "-destination", "generic/platform=iOS", "-derivedDataPath", str(derived), "build"]
     if args.allow_provisioning_updates:
         command.insert(1, "-allowProvisioningUpdates")
+    if args.background:
+        command = ["taskpolicy", "-c", "utility"] + command
     print("Building %s (%s)..." % (scheme, args.configuration), flush=True)
     start = time.time()
     with open(log, "w") as out:
         code = run_child(command, stdout=out, stderr=subprocess.STDOUT)
+    provable = files and is_provable(project.parent, files, derived, developer)
+    slots = read_json(saved)
+    slots.pop(slot, None)
+    if files and not provable:
+        # Such a project may write to its own folder as it builds. Remember how it was left, so that
+        # building ahead doesn't take that for an edit and go round in circles. Run still builds.
+        slots[slot] = {"ahead": digest_files(source_files(project.parent)), "ok": code == 0}
+    write_json(saved, slots)
     if code:
         lines = log.read_text(errors="replace").splitlines()
-        errors = list(dict.fromkeys(l for l in lines if "error:" in l)) or lines[-20:]
+        errors = list(dict.fromkeys(l for l in lines if "error:" in l and "`- error:" not in l)) or lines[-20:]
         die("build failed\n%s\nFull log: %s" % ("\n".join(errors[:20]), log))
-    print("Built in %ds" % (time.time() - start), flush=True)
+    print("Built in %.1fs" % (time.time() - start), flush=True)
 
     app = find_app(derived / "Build/Products" / (args.configuration + "-iphoneos"), scheme)
-    if args.build_only:
-        print(app)
+    contents = digest_files(source_files(app))
+    # `files` was read before building, so an edit made during the build counts as a change next time.
+    if provable and contents:
+        slots[slot] = {"sources": stamp, "app": str(app), "contents": contents}
+        write_json(saved, slots)
+    return app, contents
+
+
+def installed_at(device, bundle):
+    """Where the app lives on the device. Every install gets a new location, so it identifies one."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "apps.json"
+        subprocess.run(["xcrun", "devicectl", "--timeout", "10", "device", "info", "apps", "--device", device["udid"],
+                        "--bundle-id", bundle, "--json-output", str(out)], capture_output=True)
+        apps = read_json(out).get("result", {}).get("apps", [])
+    return apps[0].get("url") if len(apps) == 1 else None
+
+
+def start_afresh(derived):
+    """After a failure, take no shortcuts next time: signing, say, may need another look."""
+    for name in ("built.json", "installed.json"):
+        write_json(derived / name, {})
+
+
+def install(args, device, app, contents, bundle, derived):
+    saved = derived / "installed.json"
+    slot = device["udid"] + "/" + bundle
+    known = read_json(saved)
+    before = known.get(slot, {})
+    if not args.rebuild and contents and before.get("contents") == contents and before.get("url") == installed_at(device, bundle):
+        print("Already on %s." % device["name"], flush=True)
         return
-    with open(app / "Info.plist", "rb") as f:
-        bundle = plistlib.load(f)["CFBundleIdentifier"]
     print("Installing on %s over %s..." % (device["name"], link(device)), flush=True)
-    base = ["xcrun", "devicectl", "device"]
-    if run_child(base + ["install", "app", "--device", device["udid"], str(app)]):
+    known.pop(slot, None)
+    write_json(saved, known)
+    if run_child(["xcrun", "devicectl", "device", "install", "app", "--device", device["udid"], str(app)]):
+        start_afresh(derived)
         die("install failed")
+    url = installed_at(device, bundle)
+    if url:
+        known[slot] = {"contents": contents, "url": url}
+        write_json(saved, known)
+
+
+def cmd_run(args):
+    flag, project = resolve_project(args.project)
+    device = None if args.build_only or args.background else pick(devices(), args.device)
+    derived = build_folder(project)
+    # One build at a time per project. A Run that meets a background build waits, then reuses it.
+    # Held until the install is done, so nothing can rewrite the app while it is being copied.
+    with open(derived / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        files = source_files(project.parent)
+        scheme = args.scheme or find_scheme(flag, project, files)
+        app, contents = build(args, flag, project, scheme, derived, files)
+        if args.background:
+            return
+        if args.build_only:
+            print(app)
+            return
+        with open(app / "Info.plist", "rb") as f:
+            bundle = plistlib.load(f)["CFBundleIdentifier"]
+        install(args, device, app, contents, bundle, derived)
     print("Launching...", flush=True)
-    launch = base + ["process", "launch", "--device", device["udid"], "--terminate-existing"]
+    launch = ["xcrun", "devicectl", "device", "process", "launch", "--device", device["udid"], "--terminate-existing"]
     if args.console:
         launch.append("--console")
     if run_child(launch + [bundle]):
+        if not args.console:  # with --console this is how the app itself ended
+            start_afresh(derived)
         die("launch failed (is the phone unlocked?)")
 
 
@@ -415,6 +634,8 @@ def main():
     p.add_argument("--device")
     p.add_argument("--console", action="store_true", help="stream the app's output here")
     p.add_argument("--build-only", action="store_true", help="do not touch the phone")
+    p.add_argument("--rebuild", action="store_true", help="build and install even if nothing changed")
+    p.add_argument("--background", action="store_true", help="build only, at a lower priority, and only if something changed")
     p.add_argument("--allow-provisioning-updates", action="store_true",
                    help="let xcodebuild change signing profiles in your developer account")
     p.set_defaults(func=cmd_run)

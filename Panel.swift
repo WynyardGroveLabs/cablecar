@@ -88,6 +88,8 @@ struct DeviceRow: View {
                 .foregroundStyle(Palette.current(scheme).good)
         case "copying":
             Text(device.fraction.map { "\(Int($0 * 100))%" } ?? "Copying").monospacedDigit()
+        case "unpacking":
+            Text("Unpacking")
         case "stalled":
             Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(.secondary)
         default:
@@ -98,11 +100,14 @@ struct DeviceRow: View {
     private var tip: String? {
         guard device.isReachable else { return nil }
         if device.state == "copying" {
+            if device.slow_cable { return "This cable runs at USB 2 speed. A USB 3 cable copies faster." }
             return device.isUSB ? nil : "You're on Wi-Fi. Plug in a cable to go much faster."
         }
+        if device.state == "unpacking" { return nil }
         if device.state == "ready" {
             return "Nothing to copy until your next \(system) update. Then you can copy here, by USB or Wi\u{2011}Fi."
         }
+        if device.slow_cable { return "Needed for debugging, not for Run. This cable runs at USB 2 speed; a USB 3 cable copies faster." }
         return device.isUSB ? "Needed for debugging, not for Run."
             : "Needed for debugging, not for Run. Plug in a cable for a much faster copy."
     }
@@ -143,6 +148,9 @@ struct Panel: View {
             case .opening: return (0, true, "Opening \(model.scheme)", "Keep \(device) unlocked")
             }
         }
+        if let device = model.copying, device.state == "unpacking" {
+            return (1, true, "Unpacking symbols", "About a minute left")
+        }
         if let device = model.copying {
             var detail = gigabytes(device.bytes)
             if let total = device.total {
@@ -163,6 +171,9 @@ struct Panel: View {
         if let result = model.result { return (1, false, result.title, "Details below") }
         let title = model.projects.isEmpty ? "Pick a project to start" : "Ready to run"
         switch device.state {
+        case _ where model.aheadTool != nil: return (1, false, title, "Building your latest changes ahead of time")
+        case _ where model.autoBuild && model.builtAhead == model.aheadKey:
+            return (1, false, title, "Your latest changes are already built")
         case "ready": return (1, false, title, "\(device.name) is set up for debugging too")
         case "stalled": return (device.fraction ?? 0.3, false, "Copy paused", "Unlock \(device.name) and keep it nearby")
         default: return (0, false, title, "\(device.name) hasn't copied its symbols yet")
@@ -223,9 +234,17 @@ struct Panel: View {
         URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
     }
 
+    private func option(_ text: String) -> some View { Text(text).frame(maxWidth: .infinity, alignment: .leading) }
+
     private var footer: some View {
-        HStack {
-            Toggle("Copy symbols when I plug in", isOn: $model.autoCopy).toggleStyle(.switch).controlSize(.mini)
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: $model.autoBuild) { option("Build ahead when I save") }
+                    .help("Builds in the background, so Run only has to install")
+                Toggle(isOn: $model.autoCopy) { option("Copy symbols when I plug in") }
+            }
+            .fixedSize()
+            .toggleStyle(.switch).controlSize(.mini)
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.borderless).keyboardShortcut("q", modifiers: .command)
         }

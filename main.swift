@@ -1,4 +1,7 @@
 import AppKit
+import CoreServices
+import IOKit
+import IOKit.usb
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,13 +11,15 @@ struct Device: Decodable, Identifiable, Equatable {
     var name, udid, model: String
     var version, build, transport: String?
     var connected: Bool
-    var state: String  // ready, copying, stalled, missing
+    var slow_cable: Bool
+    var state: String  // ready, copying, unpacking, stalled, missing
     var bytes: Double
     var total: Double?
     var auto_ok: Bool
 
     var id: String { udid }
     var isUSB: Bool { transport == "wired" }
+    var isCopying: Bool { state == "copying" || state == "unpacking" }
     var isReachable: Bool { isUSB || connected }
     var key: String { udid + (build ?? "") }
     var fraction: Double? { total.map { min(bytes / $0, 0.99) } }
@@ -106,6 +111,62 @@ final class Tool: @unchecked Sendable {
     }
 }
 
+/// Calls back when anything under a folder changes, a moment after the last change.
+final class FolderWatch {
+    private var stream: FSEventStreamRef?
+    private let changed: @MainActor () -> Void
+
+    init(_ path: String, changed: @escaping @MainActor () -> Void) {
+        self.changed = changed
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                           retain: nil, release: nil, copyDescription: nil)
+        stream = FSEventStreamCreate(nil, { _, info, _, _, _, _ in
+            guard let info else { return }
+            let watch = Unmanaged<FolderWatch>.fromOpaque(info).takeUnretainedValue()
+            MainActor.assumeIsolated { watch.changed() }
+        }, &context, [path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5,
+           FSEventStreamCreateFlags(kFSEventStreamCreateFlagNone))
+        guard let stream else { return }
+        FSEventStreamSetDispatchQueue(stream, .main)
+        FSEventStreamStart(stream)
+    }
+
+    deinit {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+}
+
+/// Calls back when a USB device is plugged in or removed. Lives as long as the app.
+@MainActor
+final class USBWatch {
+    private let port = IONotificationPortCreate(kIOMainPortDefault)
+    private let changed: @MainActor () -> Void
+
+    init(changed: @escaping @MainActor () -> Void) {
+        self.changed = changed
+        IONotificationPortSetDispatchQueue(port, .main)
+        let callback: IOServiceMatchingCallback = { info, iterator in
+            USBWatch.drain(iterator)
+            guard let info else { return }
+            let watch = Unmanaged<USBWatch>.fromOpaque(info).takeUnretainedValue()
+            MainActor.assumeIsolated { watch.changed() }
+        }
+        for event in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+            var iterator: io_iterator_t = 0
+            IOServiceAddMatchingNotification(port, event, IOServiceMatching("IOUSBHostDevice"), callback,
+                                             Unmanaged.passUnretained(self).toOpaque(), &iterator)
+            USBWatch.drain(iterator)  // the notification is armed once existing devices are read
+        }
+    }
+
+    private nonisolated static func drain(_ iterator: io_iterator_t) {
+        while case let service = IOIteratorNext(iterator), service != 0 { IOObjectRelease(service) }
+    }
+}
+
 @MainActor @Observable
 final class Model {
     var devices: [Device] = []
@@ -114,37 +175,64 @@ final class Model {
     var rates: [String: Double] = [:]
 
     var projects: [String] { didSet { defaults.set(projects, forKey: "projects") } }
-    var project: String { didSet { defaults.set(project, forKey: "project"); loadSchemes() } }
+    var project: String { didSet { defaults.set(project, forKey: "project"); loadSchemes(); watchProject() } }
     var schemes: [String] = []
-    var scheme = "" { didSet { if !scheme.isEmpty { defaults.set(scheme, forKey: "scheme:" + project) } } }
+    var scheme = "" {
+        didSet {
+            guard !scheme.isEmpty else { return }
+            defaults.set(scheme, forKey: "scheme:" + project)
+            buildAhead()
+        }
+    }
     var target = ""
     var autoCopy: Bool { didSet { defaults.set(autoCopy, forKey: "autoCopy") } }
+    var autoBuild: Bool {
+        didSet {
+            defaults.set(autoBuild, forKey: "autoBuild")
+            watchProject()
+            if autoBuild { buildAhead() } else { aheadTool?.cancel() }
+        }
+    }
+    /// The project and scheme whose latest changes are built and waiting, if any.
+    var builtAhead: String?
 
     var runPhase = RunPhase.building
     var result: RunResult?
     var runTool: Tool?
     var copyTool: Tool?
+    var aheadTool: Tool?
     var copyError: String?
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var samples: [String: [(Date, Double)]] = [:]
     @ObservationIgnored private var attempted: Set<String> = []
+    @ObservationIgnored private var projectWatch: FolderWatch?
+    @ObservationIgnored private var usbWatch: USBWatch?
+    @ObservationIgnored private var changedAgain = false
 
     init() {
         projects = defaults.stringArray(forKey: "projects") ?? []
         project = defaults.string(forKey: "project") ?? ""
         autoCopy = defaults.bool(forKey: "autoCopy")
+        autoBuild = defaults.bool(forKey: "autoBuild")
         loadSchemes()
+        watchProject()
+        usbWatch = USBWatch { [weak self] in
+            // The phone takes a moment after plugging in before it answers.
+            for delay in [0.3, 1.5, 4] {
+                Task { try? await Task.sleep(for: .seconds(delay)); await self?.refresh() }
+            }
+        }
         Task {
             while true {
                 await refresh()
-                let busy = devices.contains { $0.state == "copying" }
+                let busy = devices.contains(where: \.isCopying)
                 try? await Task.sleep(for: .seconds(busy ? 5 : 15))
             }
         }
     }
 
-    var copying: Device? { devices.first { $0.state == "copying" } }
+    var copying: Device? { devices.first(where: \.isCopying) }
     var reachable: [Device] { devices.filter(\.isReachable) }
     var runDevice: Device? {
         reachable.first { $0.udid == target } ?? reachable.first(where: \.isUSB) ?? reachable.first
@@ -237,6 +325,34 @@ final class Model {
         }
     }
 
+    // MARK: Building ahead
+
+    var aheadKey: String { project + "\n" + scheme }
+
+    private func watchProject() {
+        projectWatch = nil
+        guard autoBuild, !project.isEmpty else { return }
+        let url = URL(fileURLWithPath: project)
+        let folder = ["xcodeproj", "xcworkspace"].contains(url.pathExtension) ? url.deletingLastPathComponent() : url
+        projectWatch = FolderWatch(folder.path) { [weak self] in self?.buildAhead() }
+    }
+
+    /// Builds in the background so the next Run only has to install. If the code doesn't compile yet,
+    /// that's normal while typing, so errors wait until someone presses Run.
+    func buildAhead() {
+        guard autoBuild, !scheme.isEmpty, runTool == nil, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        guard aheadTool == nil else { changedAgain = true; return }
+        let tool = Tool(), key = aheadKey
+        aheadTool = tool
+        changedAgain = false
+        Task {
+            let output = try? await tool.run(["run", project, "--scheme", scheme, "--background"])
+            aheadTool = nil
+            builtAhead = output == nil ? nil : key
+            if changedAgain || key != aheadKey { buildAhead() }
+        }
+    }
+
     func run() {
         guard canRun, let device = runDevice else { return }
         let tool = Tool()
@@ -254,8 +370,10 @@ final class Model {
                     }
                 }
                 runTool = nil
-                let seconds = Int(Date().timeIntervalSince(start))
-                result = RunResult(ok: true, title: "\(name) is running", text: "On \(device.name), after \(seconds)s")
+                let seconds = Date().timeIntervalSince(start)
+                let time = seconds < 10 ? String(format: "%.1f", seconds) : "\(Int(seconds))"
+                result = RunResult(ok: true, title: "\(name) is running", text: "On \(device.name), after \(time)s")
+                buildAhead()
                 try? await Task.sleep(for: .seconds(60))
                 if runTool == nil, result?.ok == true { result = nil }
             } catch {
@@ -269,6 +387,7 @@ final class Model {
     func stopAll() {
         runTool?.cancel()
         copyTool?.cancel()
+        aheadTool?.cancel()
     }
 }
 
