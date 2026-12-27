@@ -56,10 +56,7 @@ New in version 1.2:
 - **Nothing changed? Nothing rebuilt.** If no file has changed, Run skips the build. If that exact build is still on your device, it skips the install too, and just opens the app.
 - **Build ahead when I save.** Turn this on and Cablecar builds in the background each time you save, so Run only has to install. It pauses in Low Power Mode.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-  <img src="docs/speed.svg" width="760" alt="Seconds to wait, version 1.1 compared with 1.2. Run again with nothing changed: 3.2 to 0.8. Run after an edit, with build ahead on: 6.7 to 2.4. Build step with nothing changed: 2.8 to 0.05. Loading a project's schemes: 1.6 to 0.05.">
-</picture>
+<img src="docs/speed.svg" width="760" alt="Seconds to wait, version 1.1 compared with 1.2. Run again with nothing changed: 3.2 to 0.8. Run after an edit, with build ahead on: 6.7 to 2.4. Build step with nothing changed: 2.8 to 0.05. Loading a project's schemes: 1.6 to 0.05.">
 
 <sub>Medians on an M5 MacBook Pro and an iPhone 18 Pro Max over USB 2, using two small apps. Yours will differ.</sub>
 
