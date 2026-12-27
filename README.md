@@ -2,7 +2,12 @@
 
 A small Mac menu bar app and command-line tool that runs alongside Xcode. It shows what "Copying OS library symbols" is doing, and builds, installs and launches your app on a real iPhone or iPad without the Xcode window.
 
-<img src="docs/panel.png" width="350" alt="Cablecar panel showing symbol copy progress and a Run button">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
+  <img src="docs/panel.png" width="360" alt="Cablecar panel: a cable car travels between an iPhone and a Mac, above a device list and a Run button">
+</picture>
+
+The cable car shows what is happening. Symbols ride from your phone to your Mac; your app rides from your Mac to your phone.
 
 ## Why
 
@@ -54,5 +59,9 @@ Use either the agent or the app's "Copy symbols when plugged in" option, not bot
 - The expected copy size is an estimate based on your last finished copy.
 - Cablecar does not replace Xcode. It needs Xcode's compiler, SDKs and signing, and has no debugger.
 - Early version: copying over USB, and installing and launching on a device, have had little testing. Please open an issue if something breaks.
+
+## License
+
+[MIT](LICENSE)
 
 Cablecar is not affiliated with Apple.

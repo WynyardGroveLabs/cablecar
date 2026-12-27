@@ -18,7 +18,6 @@ struct Device: Decodable, Identifiable, Equatable {
     var isReachable: Bool { isUSB || connected }
     var key: String { udid + (build ?? "") }
     var fraction: Double? { total.map { min(bytes / $0, 0.99) } }
-    var link: String { isUSB ? "USB" : connected ? "Wi-Fi" : "Not connected" }
 }
 
 struct SchemeList: Decodable {
@@ -27,6 +26,39 @@ struct SchemeList: Decodable {
 }
 
 struct Failure: Error { var text: String }
+
+enum RunPhase: Int, CaseIterable {
+    case building, installing, opening
+    var label: String { ["Build", "Install", "Open"][rawValue] }
+}
+
+struct RunResult {
+    var ok: Bool
+    var title, text: String
+    var log: String?
+
+    static func failure(_ raw: String, scheme: String) -> RunResult {
+        var log: String?
+        var lines: [String] = []
+        for line in raw.split(separator: "\n").map(String.init) {
+            if line.hasPrefix("Full log: ") { log = String(line.dropFirst(10)); continue }
+            // "/long/path/File.swift:12:5: error: message" reads better as "File.swift:12: message"
+            if let match = line.firstMatch(of: #/^/.*/([^/:]+:\d+)(?::\d+)?: (?:fatal )?error: (.*)$/#) {
+                lines.append("\(match.1): \(match.2)")
+            } else {
+                lines.append(line.replacing("cablecar: ", with: "").replacing("xcodebuild: error: ", with: ""))
+            }
+        }
+        let title = switch lines.first {
+        case "build failed": "\(scheme) didn't build"
+        case "install failed": "\(scheme) didn't install"
+        case let line? where line.hasPrefix("launch failed"): "\(scheme) didn't open"
+        default: "Couldn't run \(scheme)"
+        }
+        if lines.first == "build failed", lines.count > 1 { lines.removeFirst() }
+        return RunResult(ok: false, title: title, text: lines.joined(separator: "\n"), log: log)
+    }
+}
 
 /// Runs the bundled cablecar script and streams its output.
 final class Tool: @unchecked Sendable {
@@ -88,8 +120,8 @@ final class Model {
     var target = ""
     var autoCopy: Bool { didSet { defaults.set(autoCopy, forKey: "autoCopy") } }
 
-    var runStatus = ""
-    var runFailed = false
+    var runPhase = RunPhase.building
+    var result: RunResult?
     var runTool: Tool?
     var copyTool: Tool?
     var copyError: String?
@@ -187,6 +219,7 @@ final class Model {
     func loadSchemes() {
         schemes = []
         scheme = ""
+        result = nil
         let path = project
         guard !path.isEmpty else { return }
         Task {
@@ -197,12 +230,9 @@ final class Model {
                 schemes = list.schemes
                 let saved = defaults.string(forKey: "scheme:" + path) ?? list.default
                 scheme = schemes.contains(saved) ? saved : schemes.first ?? ""
-                runFailed = false
-                runStatus = ""
             } catch {
                 guard path == project else { return }
-                runFailed = true
-                runStatus = (error as? Failure)?.text ?? error.localizedDescription
+                result = .failure((error as? Failure)?.text ?? error.localizedDescription, scheme: "this project")
             }
         }
     }
@@ -211,25 +241,27 @@ final class Model {
         guard canRun, let device = runDevice else { return }
         let tool = Tool()
         runTool = tool
-        runFailed = false
-        runStatus = "Starting…"
-        let name = scheme
+        runPhase = .building
+        result = nil
+        let name = scheme, start = Date()
         Task {
             do {
                 _ = try await tool.run(["run", project, "--scheme", name, "--device", device.udid]) { line in
                     Task { @MainActor in
-                        if self.runTool === tool, line.hasPrefix("Build") || line.hasPrefix("Install") {
-                            self.runStatus = line
-                        }
+                        guard self.runTool === tool else { return }
+                        if line.hasPrefix("Installing") { self.runPhase = .installing }
+                        if line.hasPrefix("Launching") { self.runPhase = .opening }
                     }
                 }
                 runTool = nil
-                runStatus = "\(name) is running on \(device.name)"
+                let seconds = Int(Date().timeIntervalSince(start))
+                result = RunResult(ok: true, title: "\(name) is running", text: "On \(device.name), after \(seconds)s")
+                try? await Task.sleep(for: .seconds(60))
+                if runTool == nil, result?.ok == true { result = nil }
             } catch {
                 runTool = nil
                 let text = (error as? Failure)?.text ?? error.localizedDescription
-                runFailed = !text.contains("Stopped.")
-                runStatus = runFailed ? text.trimmingCharacters(in: .whitespacesAndNewlines) : "Stopped"
+                result = text.contains("Stopped.") ? nil : .failure(text, scheme: name)
             }
         }
     }
@@ -240,149 +272,6 @@ final class Model {
     }
 }
 
-// MARK: - Views
-
-struct DeviceRow: View {
-    var device: Device
-    var model: Model
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Image(systemName: device.model.hasPrefix("iPad") ? "ipad" : "iphone").frame(width: 18)
-                Text(device.name).fontWeight(.medium)
-                Spacer()
-                Text("iOS \(device.version ?? "?") · \(device.link)").font(.caption).foregroundStyle(.secondary)
-            }
-            Group {
-                switch device.state {
-                case "ready":
-                    Label("Symbols ready", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
-                case "copying":
-                    ProgressView(value: device.fraction)
-                    Text(progress).monospacedDigit().foregroundStyle(.secondary)
-                    if !device.isUSB { Text("Plug in by USB to copy much faster.").foregroundStyle(.orange) }
-                default:
-                    HStack {
-                        Text(stopped).foregroundStyle(.secondary)
-                        Spacer()
-                        if model.copyTool != nil {
-                            ProgressView().controlSize(.small)
-                        } else if device.isReachable {
-                            Button(device.isUSB ? "Copy symbols" : "Copy over Wi-Fi") { model.copy(device) }
-                                .controlSize(.small)
-                        }
-                    }
-                }
-            }
-            .font(.caption)
-            .padding(.leading, 26)
-        }
-    }
-
-    private var stopped: String {
-        if device.state == "missing" { return "Symbols not copied" }
-        return "Copy paused at \(gigabytes(device.bytes)). Unlock the device."
-    }
-
-    private var progress: String {
-        // Copies can pass the estimate, because temporary files count too.
-        let goal = device.total.map { device.bytes < $0 ? " of about " + gigabytes($0) : ", finishing" }
-        var parts = [gigabytes(device.bytes) + (goal ?? "")]
-        if let rate = model.rates[device.key] {
-            parts.append(String(format: "%.1f MB/s", rate / 1e6))
-            if let total = device.total, rate > 0, total > device.bytes {
-                parts.append("\(max(1, Int((total - device.bytes) / rate / 60))) min left")
-            }
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func gigabytes(_ value: Double) -> String { String(format: "%.1f GB", value / 1e9) }
-}
-
-struct Panel: View {
-    @Bindable var model: Model
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let error = model.statusError {
-                Text(error).font(.caption).foregroundStyle(.red).lineLimit(4)
-            } else if !model.loaded {
-                HStack { ProgressView().controlSize(.small); Text("Looking for devices…") }
-            } else if model.devices.isEmpty {
-                Text("No devices. Plug in an iPhone and unlock it.").foregroundStyle(.secondary)
-            }
-            ForEach(model.devices) { DeviceRow(device: $0, model: model) }
-            if let error = model.copyError {
-                Text(error).font(.caption).foregroundStyle(.red).lineLimit(3)
-            }
-            Divider()
-            runner
-            Divider()
-            HStack {
-                Toggle("Copy symbols when plugged in", isOn: $model.autoCopy).toggleStyle(.checkbox)
-                Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-            }
-            .font(.caption)
-            .controlSize(.small)
-        }
-        .padding(14)
-        .frame(width: 350)
-    }
-
-    @ViewBuilder private var runner: some View {
-        if model.projects.isEmpty {
-            Button("Choose Project…") { model.addProject() }.frame(maxWidth: .infinity)
-        } else {
-            HStack {
-                Picker("Project", selection: $model.project) {
-                    ForEach(model.projects, id: \.self) { path in
-                        Text(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent).tag(path)
-                    }
-                }
-                Menu {
-                    Button("Add Project…") { model.addProject() }
-                    Button("Remove from List") { model.removeProject() }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Project options")
-            }
-            .disabled(model.runTool != nil)
-            if model.schemes.count > 1 {
-                Picker("Scheme", selection: $model.scheme) {
-                    ForEach(model.schemes, id: \.self) { Text($0).tag($0) }
-                }
-                .disabled(model.runTool != nil)
-            }
-            if model.reachable.count > 1 {
-                Picker("Device", selection: Binding(
-                    get: { model.runDevice?.udid ?? "" }, set: { model.target = $0 })) {
-                    ForEach(model.reachable) { Text($0.name).tag($0.udid) }
-                }
-                .disabled(model.runTool != nil)
-            }
-            if model.runTool != nil {
-                Button { model.runTool?.cancel() } label: {
-                    Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
-                }
-                .controlSize(.large)
-            } else {
-                Button { model.run() } label: {
-                    Label("Run", systemImage: "play.fill").frame(maxWidth: .infinity)
-                }
-                .controlSize(.large).buttonStyle(.borderedProminent).disabled(!model.canRun)
-            }
-            if !model.runStatus.isEmpty {
-                Text(model.runStatus)
-                    .font(.caption).foregroundStyle(model.runFailed ? .red : .secondary)
-                    .lineLimit(8).textSelection(.enabled)
-            }
-        }
-    }
-}
-
 // MARK: - App
 
 @MainActor
@@ -390,24 +279,41 @@ final class Delegate: NSObject, NSApplicationDelegate {
     static let model = Model()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Developer aid: `Cablecar --snapshot out.png` draws the panel to a file and quits.
-        guard let flag = CommandLine.arguments.firstIndex(of: "--snapshot"),
-              CommandLine.arguments.count > flag + 1 else { return }
-        let path = CommandLine.arguments[flag + 1]
+        // Developer aids: `--snapshot out.png` draws the panel and quits (add `--dark`, or `--run` to
+        // press Run first); `--icon out.png` draws the app icon.
+        let arguments = CommandLine.arguments
+        func value(_ flag: String) -> String? {
+            arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        }
+        if let path = value("--icon") {
+            draw(IconArt(), to: path, dark: false)
+            NSApp.terminate(nil)
+        }
+        guard let path = value("--snapshot") else { return }
         Task {
             while !Self.model.loaded { try? await Task.sleep(for: .milliseconds(200)) }
             try? await Task.sleep(for: .seconds(6))
-            let view = NSHostingView(rootView: Panel(model: Self.model).background(Color(nsColor: .windowBackgroundColor)))
-            view.frame = NSRect(origin: .zero, size: view.fittingSize)
-            let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            window.contentView = view
-            view.layoutSubtreeIfNeeded()
-            if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            if arguments.contains("--run") {
+                Self.model.run()
+                try? await Task.sleep(for: .seconds(2))
             }
+            draw(Panel(model: Self.model).background(Color(nsColor: .windowBackgroundColor)), to: path,
+                 dark: arguments.contains("--dark"))
             NSApp.terminate(nil)
         }
+    }
+
+    private func draw(_ content: some View, to path: String, dark: Bool) {
+        let view = NSHostingView(rootView: content.environment(\.colorScheme, dark ? .dark : .light))
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.frame = NSRect(origin: .zero, size: view.fittingSize)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.backgroundColor = .clear
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     func applicationWillTerminate(_ notification: Notification) { Self.model.stopAll() }
@@ -422,7 +328,7 @@ struct CablecarApp: App {
             Panel(model: Delegate.model)
         } label: {
             let model = Delegate.model
-            Image(systemName: model.runTool != nil ? "hammer.fill" : model.copying != nil ? "iphone.and.arrow.forward" : "iphone")
+            Image(systemName: model.runTool != nil || model.copying != nil ? "cablecar.fill" : "cablecar")
                 .accessibilityLabel("Cablecar")
             if let fraction = model.copying?.fraction { Text("\(Int(fraction * 100))%") }
         }

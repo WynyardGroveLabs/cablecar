@@ -355,6 +355,7 @@ def cmd_run(args):
     base = ["xcrun", "devicectl", "device"]
     if run_child(base + ["install", "app", "--device", device["udid"], str(app)]):
         die("install failed")
+    print("Launching...", flush=True)
     launch = base + ["process", "launch", "--device", device["udid"], "--terminate-existing"]
     if args.console:
         launch.append("--console")
