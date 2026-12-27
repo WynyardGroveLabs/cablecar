@@ -25,7 +25,9 @@ You need symbols for debugging and reading crashes. Cablecar's Run builds for a 
 
 ## Install
 
-Build from source:
+Download `Cablecar.zip` from the [latest release](https://github.com/WynyardGroveLabs/cablecar/releases/latest), unzip it, and move Cablecar to your Applications folder. It is signed with a Developer ID and notarized by Apple. Look for the cable car in your menu bar.
+
+Or build from source:
 
 ```sh
 git clone https://github.com/WynyardGroveLabs/cablecar.git
@@ -34,8 +36,6 @@ cd cablecar
 mkdir -p ~/Applications && cp -R build/Cablecar.app ~/Applications/
 open ~/Applications/Cablecar.app
 ```
-
-Or download `Cablecar.zip` from [Releases](https://github.com/WynyardGroveLabs/cablecar/releases). The app is not notarized by Apple, so macOS blocks the downloaded copy at first. To allow it, try to open it, then go to System Settings → Privacy & Security and choose Open Anyway.
 
 ## Command line
 
