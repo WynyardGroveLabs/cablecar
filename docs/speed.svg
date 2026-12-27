@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 272" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1f2328">
+<title>Seconds to wait, Cablecar 1.1 compared with 1.2</title>
+<rect x="250" y="8" width="11" height="11" rx="2" fill="#b9c2c4"/><text x="267" y="18" fill="#59636e">Cablecar 1.1</text>
+<rect x="362" y="8" width="11" height="11" rx="2" fill="#1f6f63"/><text x="379" y="18" fill="#59636e">Cablecar 1.2</text>
+<text x="760" y="18" text-anchor="end" fill="#59636e">shorter is better</text>
+<path d="M0 36H760" stroke="#59636e" stroke-opacity=".25"/>
+<text x="0" y="59" font-weight="600">Run again, nothing changed</text><text x="0" y="77" fill="#59636e" font-size="12">build, install and open</text>
+<path d="M250 46h174.2a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250z" fill="#b9c2c4"/><text x="434.2" y="58.5" font-size="12">3.2 s</text>
+<path d="M250 65h43.2a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250z" fill="#1f6f63"/><text x="303.2" y="77.5" font-size="12">0.8 s</text>
+<text x="760" y="69" text-anchor="end" font-size="15" font-weight="700">3.8× faster</text>
+<path d="M0 92H760" stroke="#59636e" stroke-opacity=".25"/>
+<text x="0" y="115" font-weight="600">Run after an edit</text><text x="0" y="133" fill="#59636e" font-size="12">with build ahead on</text>
+<path d="M250 102h367.5a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250z" fill="#b9c2c4"/><text x="627.5" y="114.5" font-size="12">6.7 s</text>
+<path d="M250 121h128.5a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250z" fill="#1f6f63"/><text x="388.5" y="133.5" font-size="12">2.4 s</text>
+<text x="760" y="125" text-anchor="end" font-size="15" font-weight="700">2.8× faster</text>
+<path d="M0 148H760" stroke="#59636e" stroke-opacity=".25"/>
+<text x="0" y="180" font-weight="600">Build step, nothing changed</text>
+<path d="M250 158h153.0a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250z" fill="#b9c2c4"/><text x="413.0" y="170.5" font-size="12">2.8 s</text>
+<path d="M250 177h1.5a1.5 1.5 0 0 1 1.5 1.5v13.0a1.5 1.5 0 0 1 -1.5 1.5H250z" fill="#1f6f63"/><text x="260.0" y="189.5" font-size="12">0.05 s</text>
+<text x="760" y="181" text-anchor="end" font-size="15" font-weight="700">56× faster</text>
+<path d="M0 204H760" stroke="#59636e" stroke-opacity=".25"/>
+<text x="0" y="236" font-weight="600">Loading a project’s schemes</text>
+<path d="M250 214h86.7a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250z" fill="#b9c2c4"/><text x="346.7" y="226.5" font-size="12">1.6 s</text>
+<path d="M250 233h1.5a1.5 1.5 0 0 1 1.5 1.5v13.0a1.5 1.5 0 0 1 -1.5 1.5H250z" fill="#1f6f63"/><text x="260.0" y="245.5" font-size="12">0.05 s</text>
+<text x="760" y="237" text-anchor="end" font-size="15" font-weight="700">32× faster</text>
+</svg>
