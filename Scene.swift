@@ -8,18 +8,20 @@ extension Color {
 }
 
 struct Palette {
-    var skyTop, skyBottom, farHill, nearHill, ink, softInk, car, window, go: Color
+    var skyTop, skyBottom, farHill, nearHill, ink, softInk, car, window, go, good: Color
 
     static func current(_ scheme: ColorScheme) -> Palette { scheme == .dark ? night : day }
 
     static let day = Palette(
         skyTop: Color(hex: 0xBFE0E6), skyBottom: Color(hex: 0xE6F3F0), farHill: Color(hex: 0x9CC9C2),
         nearHill: Color(hex: 0x2B6E64), ink: Color(hex: 0x0F3036), softInk: Color(hex: 0x2A5057),
-        car: Color(hex: 0xE0472D), window: Color(hex: 0xFFE9B8), go: Color(hex: 0x1F6F63))
+        car: Color(hex: 0xE0472D), window: Color(hex: 0xFFE9B8), go: Color(hex: 0x1F6F63),
+        good: Color(hex: 0x1F6F63))
     static let night = Palette(
         skyTop: Color(hex: 0x0D2029), skyBottom: Color(hex: 0x23474E), farHill: Color(hex: 0x1B4C4E),
         nearHill: Color(hex: 0x0C3231), ink: Color(hex: 0xF0F4EE), softInk: Color(hex: 0xB9D0CD),
-        car: Color(hex: 0xF2684A), window: Color(hex: 0xFFDF94), go: Color(hex: 0x257D6F))
+        car: Color(hex: 0xF2684A), window: Color(hex: 0xFFDF94), go: Color(hex: 0x257D6F),
+        good: Color(hex: 0x74D0BD))
 }
 
 /// The cable, from the phone (0) to the Mac (1), in the scene's 360 x 164 space.

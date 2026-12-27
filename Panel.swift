@@ -43,7 +43,7 @@ struct DeviceRow: View {
                         Text(device.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 0)
                     badge.font(.system(size: 11, weight: .medium))
                 }
                 .contentShape(Rectangle())
@@ -52,7 +52,10 @@ struct DeviceRow: View {
             .allowsHitTesting(choosable)
             .focusable(choosable)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            if let tip { Text(tip).font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 34) }
+            if let tip {
+                Text(tip).font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+            }
             if needsCopy, device.isReachable {
                 if model.copyTool != nil {
                     HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Starting copy…").font(.system(size: 11)) }
@@ -72,14 +75,17 @@ struct DeviceRow: View {
         .onHover { hovering = $0 }
     }
 
+    private var system: String { device.model.hasPrefix("iPad") ? "iPadOS" : "iOS" }
+
     private var needsCopy: Bool { device.state == "missing" || device.state == "stalled" }
 
-    private var subtitle: String { "iOS \(device.version ?? "?"), " + (device.isUSB ? "USB" : device.connected ? "Wi-Fi" : "not connected") }
+    private var subtitle: String { "\(system) \(device.version ?? "?"), " + (device.isUSB ? "USB" : device.connected ? "Wi-Fi" : "not connected") }
 
     @ViewBuilder private var badge: some View {
         switch device.state {
         case "ready":
-            Label("Symbols ready", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+            Label("Symbols ready", systemImage: "checkmark.circle.fill").fontWeight(.semibold)
+                .foregroundStyle(Palette.current(scheme).good)
         case "copying":
             Text(device.fraction.map { "\(Int($0 * 100))%" } ?? "Copying").monospacedDigit()
         case "stalled":
@@ -94,7 +100,9 @@ struct DeviceRow: View {
         if device.state == "copying" {
             return device.isUSB ? nil : "You're on Wi-Fi. Plug in a cable to go much faster."
         }
-        guard needsCopy else { return nil }
+        if device.state == "ready" {
+            return "Nothing to copy until your next \(system) update. Then you can copy here, by USB or Wi\u{2011}Fi."
+        }
         return device.isUSB ? "Needed for debugging, not for Run."
             : "Needed for debugging, not for Run. Plug in a cable for a much faster copy."
     }
