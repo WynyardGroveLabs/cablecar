@@ -28,7 +28,9 @@ It runs alongside Xcode and uses Xcode's own compiler and signing.
 
 ## Install
 
-Download `Cablecar.zip` from the [latest release](https://github.com/WynyardGroveLabs/cablecar/releases/latest), unzip it, and move Cablecar to your Applications folder. It is signed with a Developer ID and notarized by Apple. Look for the cable car in your menu bar.
+Download `Cablecar.zip` from the [latest release](https://github.com/WynyardGroveLabs/cablecar/releases/latest), unzip it, move Cablecar to your Applications folder, and open it. It has no window or Dock icon: look for the cable car in your menu bar. It is signed with a Developer ID and notarized by Apple.
+
+**To update,** quit Cablecar from its panel, then replace the app with the one from the latest release. It doesn't update itself or tell you about new versions; to hear about them, choose Watch → Custom → Releases at the top of this page.
 
 <details>
 <summary>Or build it from source</summary>
