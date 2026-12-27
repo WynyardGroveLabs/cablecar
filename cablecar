@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""cablecar: run iOS apps on a real device, and manage symbol copying, without the Xcode window.
+
+  cablecar status              connection type and symbol state for each device
+  cablecar watch               live progress of a symbol copy; notifies when finished
+  cablecar prep                copy symbols now, without opening Xcode (USB only by default)
+  cablecar run [PROJECT_DIR]   build, install and launch; does not ask for symbols
+  cablecar agent install       prep automatically whenever a device is plugged in by USB
+  cablecar agent uninstall     remove that background job
+"""
+import argparse
+import json
+import os
+import plistlib
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SUPPORT = Path.home() / "Library/Developer/Xcode/iOS DeviceSupport"
+CACHE = Path.home() / "Library/Caches/cablecar"
+LABEL = "com.wynyardgrovelabs.cablecar.agent"
+AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
+ACTIVE_SECONDS = 90
+
+
+def die(message):
+    sys.exit("cablecar: " + message)
+
+
+def run_child(command, **options):
+    """Run a command; if we are stopped, ask it to stop too, and wait for it."""
+    process = subprocess.Popen(command, **options)
+    try:
+        return process.wait()
+    except KeyboardInterrupt:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        raise
+
+
+def on_signal(number, frame):
+    raise KeyboardInterrupt
+
+
+def devices():
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "devices.json"
+        result = subprocess.run(
+            ["xcrun", "devicectl", "--timeout", "20", "list", "devices", "--json-output", str(out)],
+            capture_output=True, text=True)
+        if result.returncode or not out.exists():
+            die("could not list devices:\n" + result.stderr.strip())
+        raw = json.loads(out.read_text())["result"]["devices"]
+    return parse_devices(raw)
+
+
+def parse_devices(raw):
+    found = []
+    for item in raw:
+        # "properties" is the current schema; the other keys are deprecated fallbacks.
+        props = item.get("properties", {})
+        hw = {**item.get("hardwareProperties", {}), **props.get("hardware", {})}
+        if hw.get("fidelity", hw.get("reality")) != "physical":
+            continue
+        if hw.get("osPlatform", hw.get("platform")) != "iOS":
+            continue
+        conn = {**item.get("connectionProperties", {}), **props.get("connection", {})}
+        old = item.get("deviceProperties", {})
+        software = props.get("software", {})
+        build = software.get("osBuildUpdate") or old.get("osBuildUpdate")
+        if isinstance(build, dict):
+            build = build.get("name")
+        version = software.get("osVersionNumber") or old.get("osVersionNumber")
+        if isinstance(version, dict):
+            version = version.get("stringValue") or version.get("name")
+        # The deprecated values are plain strings, so prefer them if the new shape is unfamiliar.
+        build = old.get("osBuildUpdate") or build
+        version = old.get("osVersionNumber") or version
+        found.append({
+            "name": old.get("name") or props.get("name") or hw.get("marketingName", "device"),
+            "udid": hw["udid"],
+            "model": hw["productType"],
+            "version": version,
+            "build": build,
+            "transport": conn.get("transportType"),
+            "connected": (conn.get("state") or conn.get("tunnelState")) == "connected",
+        })
+    return found
+
+
+def pick(found, wanted):
+    if wanted:
+        found = [d for d in found if wanted in (d["name"], d["udid"])]
+    else:
+        usb = [d for d in found if d["transport"] == "wired"]
+        found = usb or [d for d in found if d["connected"]]
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        die("no matching device. Plug it in, unlock it, then try `cablecar status`.")
+    die("several devices match; choose one with --device: " + ", ".join(d["name"] for d in found))
+
+
+def folder(device):
+    return SUPPORT / "{model} {version} ({build})".format(**device)
+
+
+def scan(path):
+    """Return (bytes on disk, newest file modification time)."""
+    size, newest = 0, 0.0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(root, name))
+            except FileNotFoundError:
+                continue
+            size += info.st_blocks * 512
+            newest = max(newest, info.st_mtime)
+    return size, newest
+
+
+def is_ready(path):
+    if not path.is_dir() or (path / ".tmp").exists():
+        return False
+    return (path / "Symbols").is_dir() or any(path.glob("*/Symbols"))
+
+
+def estimate(path):
+    """Expected final size, taken from the newest finished copy (same model preferred)."""
+    if not SUPPORT.is_dir():
+        return None
+    done = [p for p in SUPPORT.iterdir() if p != path and is_ready(p)]
+    model = path.name.split(" ")[0]
+    done = [p for p in done if p.name.split(" ")[0] == model] or done
+    return scan(max(done, key=lambda p: p.stat().st_mtime))[0] if done else None
+
+
+def gb(size):
+    return "%.1f GB" % (size / 1e9)
+
+
+def amount(size, total):
+    """Copies can pass the estimate, because temporary files count too."""
+    if not total:
+        return gb(size)
+    return gb(size) + (" of about " + gb(total) if size < total else ", finishing")
+
+
+def link(device):
+    return {"wired": "USB", "localNetwork": "Wi-Fi (slow)"}.get(device["transport"], "not connected")
+
+
+def notify(text):
+    script = "on run argv\ndisplay notification (item 1 of argv) with title \"cablecar\"\nend run"
+    subprocess.run(["osascript", "-e", script, text], capture_output=True)
+
+
+def xcode_running():
+    return subprocess.run(["pgrep", "-x", "Xcode"], capture_output=True).returncode == 0
+
+
+def snapshot(device):
+    """Device details plus symbol state, for `status --json`."""
+    path = folder(device)
+    state, size, total = "missing", 0, None
+    if is_ready(path):
+        state = "ready"
+    elif path.is_dir():
+        size, newest = scan(path)
+        state = "copying" if time.time() - newest < ACTIVE_SECONDS else "stalled"
+        total = estimate(path)
+    return {**device, "state": state, "bytes": size, "total": total, "auto_ok": auto_ok(device, state)}
+
+
+def auto_ok(device, state):
+    # An unfinished copy with Xcode open may still belong to Xcode, so leave it alone.
+    return device["transport"] == "wired" and (
+        state == "missing" or (state == "stalled" and not xcode_running()))
+
+
+def cmd_schemes(args):
+    flag, project = resolve_project(args.project)
+    print(json.dumps({"schemes": list_schemes(flag, project), "default": project.stem}))
+
+
+def cmd_status(args):
+    if args.json:
+        print(json.dumps([snapshot(d) for d in devices()]))
+        return
+    for device in devices():
+        path = folder(device)
+        if is_ready(path):
+            state = "ready"
+        elif path.is_dir():
+            size, newest = scan(path)
+            verb = "copying" if time.time() - newest < ACTIVE_SECONDS else "unfinished, not moving"
+            total = estimate(path)
+            state = "%s, %s" % (verb, amount(size, total))
+        else:
+            state = "not copied"
+        print("%s  iOS %s (%s)\n  link:    %s\n  symbols: %s" % (
+            device["name"], device["version"], device["build"], link(device), state))
+
+
+def watch(path, interval=5, process=None):
+    """Print progress until symbols are ready, or until `process` exits. True if ready."""
+    total = estimate(path)
+    samples = []
+    while not is_ready(path):
+        if process and process.poll() is not None:
+            break
+        size, _ = scan(path)
+        samples = (samples + [(time.time(), size)])[-12:]
+        span = samples[-1][0] - samples[0][0]
+        rate = (size - samples[0][1]) / span if span else 0
+        line = "%s  %.1f MB/s" % (amount(size, total), rate / 1e6)
+        if total and rate > 0 and size < total:
+            line += "  ~%d min left" % max(1, round((total - size) / rate / 60))
+        print("\r\033[K" + line if sys.stdout.isatty() else line, end="" if sys.stdout.isatty() else "\n", flush=True)
+        time.sleep(interval)
+    if sys.stdout.isatty():
+        print()
+    return is_ready(path)
+
+
+def cmd_watch(args):
+    device = pick(devices(), args.device)
+    print("%s over %s" % (device["name"], link(device)))
+    if is_ready(folder(device)):
+        print("Symbols already ready.")
+        return
+    watch(folder(device))
+    print("Symbols ready.")
+    notify("Symbols ready for " + device["name"])
+
+
+def prepare(device):
+    path = folder(device)
+    if is_ready(path):
+        print("Symbols already ready for " + device["name"])
+        return True
+    if path.is_dir() and time.time() - scan(path)[1] < ACTIVE_SECONDS:
+        print("Another copy is already running (probably Xcode); not starting a second one.")
+        return False
+    CACHE.mkdir(parents=True, exist_ok=True)
+    log = CACHE / "prep.log"
+    with open(log, "w") as out:
+        process = subprocess.Popen(
+            ["xcodebuild", "-prepareDeviceSupport", "-destination", "id=" + device["udid"]],
+            stdout=out, stderr=subprocess.STDOUT)
+        try:
+            watch(path, process=process)
+            code = process.wait()
+        except KeyboardInterrupt:
+            process.terminate()
+            raise
+    if code or not is_ready(path):
+        print("Copy did not finish (exit %s). Log: %s" % (code, log))
+        return False
+    print("Symbols ready.")
+    notify("Symbols ready for " + device["name"])
+    return True
+
+
+def cmd_prep(args):
+    device = pick(devices(), args.device)
+    if device["transport"] != "wired" and not args.wifi and not is_ready(folder(device)):
+        die("%s is not on USB. Plug it in, or pass --wifi to copy slowly anyway." % device["name"])
+    if not prepare(device):
+        sys.exit(1)
+
+
+def find_project(directory):
+    for pattern, flag in (("*.xcworkspace", "-workspace"), ("*.xcodeproj", "-project")):
+        hits = sorted(directory.glob(pattern))
+        if len(hits) == 1:
+            return flag, hits[0]
+        if hits:
+            die("several projects in %s; pass the path of the one you want." % directory)
+    die("no .xcodeproj or .xcworkspace in %s" % directory)
+
+
+def resolve_project(text):
+    target = Path(text).expanduser().resolve()
+    if target.suffix in (".xcodeproj", ".xcworkspace"):
+        return ("-project" if target.suffix == ".xcodeproj" else "-workspace"), target
+    return find_project(target)
+
+
+def list_schemes(flag, project):
+    result = subprocess.run(["xcodebuild", "-list", "-json", flag, str(project)], capture_output=True, text=True)
+    if result.returncode:
+        die("could not list schemes:\n" + result.stderr.strip()[-2000:])
+    info = json.loads(result.stdout[result.stdout.index("{"):])
+    return (info.get("project") or info.get("workspace"))["schemes"]
+
+
+def find_scheme(flag, project):
+    schemes = list_schemes(flag, project)
+    if project.stem in schemes:
+        return project.stem
+    if len(schemes) == 1:
+        return schemes[0]
+    die("choose a scheme with --scheme: " + ", ".join(schemes))
+
+
+def find_app(products, scheme):
+    apps = sorted(products.glob("*.app"))
+    named = [a for a in apps if a.stem == scheme]
+    apps = named or apps
+    if len(apps) != 1:
+        die("expected one app in %s, found %d" % (products, len(apps)))
+    return apps[0]
+
+
+def cmd_run(args):
+    flag, project = resolve_project(args.project)
+    device = None if args.build_only else pick(devices(), args.device)
+    scheme = args.scheme or find_scheme(flag, project)
+
+    # Separate build folder, so this never fights an open Xcode for its build database.
+    slug = re.sub(r"\W+", "-", str(project)).strip("-")
+    derived = CACHE / "builds" / slug
+    derived.mkdir(parents=True, exist_ok=True)
+    log = derived / "build.log"
+    # A generic destination keeps xcodebuild from waiting for the phone to be prepared.
+    command = ["xcodebuild", flag, str(project), "-scheme", scheme, "-configuration", args.configuration,
+               "-destination", "generic/platform=iOS", "-derivedDataPath", str(derived), "build"]
+    if args.allow_provisioning_updates:
+        command.insert(1, "-allowProvisioningUpdates")
+    print("Building %s (%s)..." % (scheme, args.configuration), flush=True)
+    start = time.time()
+    with open(log, "w") as out:
+        code = run_child(command, stdout=out, stderr=subprocess.STDOUT)
+    if code:
+        lines = log.read_text(errors="replace").splitlines()
+        errors = list(dict.fromkeys(l for l in lines if "error:" in l)) or lines[-20:]
+        die("build failed\n%s\nFull log: %s" % ("\n".join(errors[:20]), log))
+    print("Built in %ds" % (time.time() - start), flush=True)
+
+    app = find_app(derived / "Build/Products" / (args.configuration + "-iphoneos"), scheme)
+    if args.build_only:
+        print(app)
+        return
+    with open(app / "Info.plist", "rb") as f:
+        bundle = plistlib.load(f)["CFBundleIdentifier"]
+    print("Installing on %s over %s..." % (device["name"], link(device)), flush=True)
+    base = ["xcrun", "devicectl", "device"]
+    if run_child(base + ["install", "app", "--device", device["udid"], str(app)]):
+        die("install failed")
+    launch = base + ["process", "launch", "--device", device["udid"], "--terminate-existing"]
+    if args.console:
+        launch.append("--console")
+    if run_child(launch + [bundle]):
+        die("launch failed (is the phone unlocked?)")
+
+
+def cmd_agent(args):
+    domain = "gui/%d" % os.getuid()
+    if args.action == "tick":
+        for device in devices():
+            if snapshot(device)["auto_ok"]:
+                prepare(device)
+        return
+    subprocess.run(["launchctl", "bootout", domain + "/" + LABEL], capture_output=True)
+    if args.action == "uninstall":
+        if AGENT.exists():
+            AGENT.unlink()
+        print("Background job removed.")
+        return
+    CACHE.mkdir(parents=True, exist_ok=True)
+    AGENT.parent.mkdir(parents=True, exist_ok=True)
+    with open(AGENT, "wb") as f:
+        plistlib.dump({
+            "Label": LABEL,
+            "ProgramArguments": ["/usr/bin/python3", str(Path(__file__).resolve()), "agent", "tick"],
+            "StartInterval": 60,
+            "ProcessType": "Background",
+            "StandardOutPath": str(CACHE / "agent.log"),
+            "StandardErrorPath": str(CACHE / "agent.log"),
+        }, f)
+    if subprocess.run(["launchctl", "bootstrap", domain, str(AGENT)]).returncode:
+        die("launchctl could not start the background job")
+    print("Background job installed; checks every 60s for a USB device missing symbols.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("status")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
+    p = sub.add_parser("schemes")
+    p.add_argument("project", nargs="?", default=".")
+    p.set_defaults(func=cmd_schemes)
+    p = sub.add_parser("watch")
+    p.add_argument("--device")
+    p.set_defaults(func=cmd_watch)
+    p = sub.add_parser("prep")
+    p.add_argument("--device")
+    p.add_argument("--wifi", action="store_true", help="allow copying over Wi-Fi")
+    p.set_defaults(func=cmd_prep)
+    p = sub.add_parser("run")
+    p.add_argument("project", nargs="?", default=".")
+    p.add_argument("--scheme")
+    p.add_argument("--configuration", default="Debug")
+    p.add_argument("--device")
+    p.add_argument("--console", action="store_true", help="stream the app's output here")
+    p.add_argument("--build-only", action="store_true", help="do not touch the phone")
+    p.add_argument("--allow-provisioning-updates", action="store_true",
+                   help="let xcodebuild change signing profiles in your developer account")
+    p.set_defaults(func=cmd_run)
+    p = sub.add_parser("agent")
+    p.add_argument("action", choices=["install", "uninstall", "tick"])
+    p.set_defaults(func=cmd_agent)
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    # Set explicitly: a parent process may have left these signals ignored.
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        sys.exit(130)
