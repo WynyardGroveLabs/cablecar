@@ -3,7 +3,7 @@
 # Set SIGN_IDENTITY to a "Developer ID Application" certificate to sign for distribution.
 set -e
 cd "${0:A:h}"
-VERSION=1.2.0
+VERSION=1.3.0
 APP=build/Cablecar.app
 rm -rf build
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
