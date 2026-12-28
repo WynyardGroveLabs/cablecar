@@ -1,29 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 328" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#ffffff">
-<title>Seconds to wait, Cablecar 1.1 compared with 1.2</title>
+<title>Seconds to wait, without Cablecar and with it</title>
 <!-- Has its own background so it stays readable on any page colour. -->
 <rect width="800" height="328" rx="14" fill="#10262f"/>
 <text x="24" y="36" font-size="16" font-weight="700">Seconds to wait</text>
-<rect x="262" y="25" width="12" height="12" rx="2.5" fill="#7f979e"/><text x="281" y="36">Cablecar 1.1</text>
-<rect x="384" y="25" width="12" height="12" rx="2.5" fill="#ff7d5f"/><text x="403" y="36">Cablecar 1.2</text>
+<rect x="262" y="25" width="12" height="12" rx="2.5" fill="#7f979e"/><text x="281" y="36">Without Cablecar</text>
+<rect x="420" y="25" width="12" height="12" rx="2.5" fill="#ff7d5f"/><text x="439" y="36">With Cablecar</text>
 <text x="776" y="36" text-anchor="end" fill="#b9d0cd">shorter is better</text>
 <path d="M24 58H776" stroke="#ffffff" stroke-opacity=".16"/>
 <text x="24" y="84" font-weight="600">Run again, nothing changed</text><text x="24" y="103" fill="#b9d0cd" font-size="13">build, install and open</text>
-<path d="M262 69h170.6a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="444.1" y="83" fill="#b9d0cd">3.2 s</text>
-<path d="M262 90h41.9a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#ff7d5f"/><text x="315.4" y="104" font-weight="700">0.8 s</text>
-<text x="776" y="94" text-anchor="end" font-size="17" font-weight="700">3.8× faster</text>
+<path d="M262 69h208.9a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="482.4" y="83" fill="#b9d0cd">3.6 s</text>
+<path d="M262 90h43.5a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#ff7d5f"/><text x="317.0" y="104" font-weight="700">0.8 s</text>
+<text x="776" y="94" text-anchor="end" font-size="17" font-weight="700">4.5× faster</text>
 <path d="M24 122H776" stroke="#ffffff" stroke-opacity=".16"/>
 <text x="24" y="148" font-weight="600">Run after an edit</text><text x="24" y="167" fill="#b9d0cd" font-size="13">with build ahead on</text>
-<path d="M262 133h360.5a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="634.0" y="147" fill="#b9d0cd">6.7 s</text>
-<path d="M262 154h125.7a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#ff7d5f"/><text x="399.2" y="168" font-weight="700">2.4 s</text>
-<text x="776" y="158" text-anchor="end" font-size="17" font-weight="700">2.8× faster</text>
+<path d="M262 133h360.5a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="634.0" y="147" fill="#b9d0cd">6.2 s</text>
+<path d="M262 154h136.7a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#ff7d5f"/><text x="410.2" y="168" font-weight="700">2.4 s</text>
+<text x="776" y="158" text-anchor="end" font-size="17" font-weight="700">2.6× faster</text>
 <path d="M24 186H776" stroke="#ffffff" stroke-opacity=".16"/>
 <text x="24" y="222" font-weight="600">Build step, nothing changed</text>
-<path d="M262 197h149.8a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="423.3" y="211" fill="#b9d0cd">2.8 s</text>
-<path d="M262 218h2.0a2.0 2.0 0 0 1 2.0 2.0v14.0a2.0 2.0 0 0 1 -2.0 2.0H262z" fill="#ff7d5f"/><text x="274.0" y="232" font-weight="700">0.05 s</text>
-<text x="776" y="222" text-anchor="end" font-size="17" font-weight="700">56× faster</text>
+<path d="M262 197h88.2a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="361.7" y="211" fill="#b9d0cd">1.6 s</text>
+<path d="M262 218h2.0a2.0 2.0 0 0 1 2.0 2.0v14.0a2.0 2.0 0 0 1 -2.0 2.0H262z" fill="#ff7d5f"/><text x="274.0" y="232" font-weight="700">0.04 s</text>
+<text x="776" y="222" text-anchor="end" font-size="17" font-weight="700">40× faster</text>
 <path d="M24 250H776" stroke="#ffffff" stroke-opacity=".16"/>
 <text x="24" y="286" font-weight="600">Loading a project’s schemes</text>
-<path d="M262 261h84.6a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="358.1" y="275" fill="#b9d0cd">1.6 s</text>
-<path d="M262 282h2.0a2.0 2.0 0 0 1 2.0 2.0v14.0a2.0 2.0 0 0 1 -2.0 2.0H262z" fill="#ff7d5f"/><text x="274.0" y="296" font-weight="700">0.05 s</text>
-<text x="776" y="286" text-anchor="end" font-size="17" font-weight="700">32× faster</text>
+<path d="M262 261h62.1a3.5 3.5 0 0 1 3.5 3.5v11.0a3.5 3.5 0 0 1 -3.5 3.5H262z" fill="#7f979e"/><text x="335.6" y="275" fill="#b9d0cd">1.1 s</text>
+<path d="M262 282h2.0a2.0 2.0 0 0 1 2.0 2.0v14.0a2.0 2.0 0 0 1 -2.0 2.0H262z" fill="#ff7d5f"/><text x="274.0" y="296" font-weight="700">0.04 s</text>
+<text x="776" y="286" text-anchor="end" font-size="17" font-weight="700">27× faster</text>
 </svg>

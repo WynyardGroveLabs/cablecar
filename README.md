@@ -58,9 +58,9 @@ New in version 1.2:
 - **Nothing changed? Nothing rebuilt.** If no file has changed, Run skips the build. If that exact build is still on your device, it skips the install too, and just opens the app.
 - **Build ahead when I save.** Turn this on and Cablecar builds in the background each time you save, so Run only has to install. It pauses in Low Power Mode.
 
-<img src="docs/speed.svg" width="760" alt="Seconds to wait, version 1.1 compared with 1.2. Run again with nothing changed: 3.2 to 0.8. Run after an edit, with build ahead on: 6.7 to 2.4. Build step with nothing changed: 2.8 to 0.05. Loading a project's schemes: 1.6 to 0.05.">
+<img src="docs/speed.svg" width="760" alt="Seconds to wait, without Cablecar compared with it. Run again with nothing changed: 3.6 to 0.8. Run after an edit, with build ahead on: 6.2 to 2.4. Build step with nothing changed: 1.6 to 0.04. Loading a project's schemes: 1.1 to 0.04.">
 
-<sub>Medians on an M5 MacBook Pro and an iPhone 18 Pro Max over USB 2, using two small apps. Yours will differ.</sub>
+<sub>Without Cablecar means running <code>xcodebuild</code> and <code>devicectl</code> yourself in Terminal, not Xcode's Run button. Medians on an M5 MacBook Pro and an iPhone 18 Pro Max over USB 2, with Xcode 27.3 and two small apps. Both include opening the app on the phone, about 0.4 s of the 0.8 s. Yours will differ.</sub>
 
 Compiling itself takes as long as it does in Xcode; the gain is in not waiting for it. Cablecar skips a build only when it can tell that everything the build read is in your project's folder and unchanged. Projects with script phases (Flutter, React Native and CocoaPods, for example), or that use files from elsewhere, always get a real build. `cablecar run --rebuild` forces one.
 
