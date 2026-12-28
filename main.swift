@@ -438,6 +438,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { Self.model.stopAll() }
 }
 
+/// The menu bar ignores SwiftUI opacity, so dimming has to be drawn into the image.
+private func menuIcon(_ name: String, dimmed: Bool) -> NSImage {
+    let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)!
+        .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))!
+    let image = NSImage(size: symbol.size, flipped: false) { rect in
+        symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: dimmed ? 0.4 : 1)
+        return true
+    }
+    image.isTemplate = true
+    return image
+}
+
 @main
 struct CablecarApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
@@ -447,8 +459,11 @@ struct CablecarApp: App {
             Panel(model: Delegate.model)
         } label: {
             let model = Delegate.model
-            Image(systemName: model.runTool != nil || model.copying != nil ? "cablecar.fill" : "cablecar")
-                .accessibilityLabel("Cablecar")
+            let busy = model.runTool != nil || model.copying != nil
+            // Dimmed until there's a device to run on, over USB or Wi-Fi.
+            let away = !busy && model.runDevice == nil
+            Image(nsImage: menuIcon(busy ? "cablecar.fill" : "cablecar", dimmed: away))
+                .accessibilityLabel(away ? "Cablecar, no device connected" : "Cablecar")
             if let fraction = model.copying?.fraction { Text("\(Int(fraction * 100))%") }
         }
         .menuBarExtraStyle(.window)
